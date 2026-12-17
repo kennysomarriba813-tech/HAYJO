@@ -1,0 +1,2268 @@
+local STARTUP_FREEZE_SECONDS = 7
+
+do
+	local duration = tonumber(STARTUP_FREEZE_SECONDS) or 7
+	if duration > 0 then
+		pcall(function()
+			local nowFn = (type(os) == "table" and type(os.clock) == "function") and os.clock or tick
+			local startTime = nowFn()
+			while (nowFn() - startTime) < duration do
+			end
+		end)
+	end
+end
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+local CoreGui = game:GetService("CoreGui")
+local HttpService = game:GetService("HttpService")
+local TeleportService = game:GetService("TeleportService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+
+local player = Players.LocalPlayer
+
+local BypassConfig = {
+	enabled = true,
+	blockLocalKick = true,
+	guardCharacterStats = true
+}
+
+local function installClientBypass()
+	pcall(function()
+		if BypassConfig.blockLocalKick and type(hookmetamethod) == "function" and type(getnamecallmethod) == "function" and type(checkcaller) == "function" then
+			local prevNamecall
+			prevNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+				if BypassConfig.enabled and not checkcaller() then
+					local method = getnamecallmethod()
+					if BypassConfig.blockLocalKick and (method == "Kick" or method == "kick") and self == player then
+						return nil
+					end
+				end
+				return prevNamecall(self, ...)
+			end)
+		end
+	end)
+
+	pcall(function()
+		if BypassConfig.blockLocalKick and player and type(player.Kick) == "function" and type(hookfunction) == "function" then
+			hookfunction(player.Kick, function()
+				return nil
+			end)
+		end
+	end)
+
+	pcall(function()
+		if type(getconnections) == "function" and player then
+			for _, conn in ipairs(getconnections(player.Idled)) do
+				if type(conn.Disable) == "function" then
+					conn:Disable()
+				end
+			end
+		end
+	end)
+end
+
+installClientBypass()
+
+local DEFAULT_BG_ID = "rbxassetid://113997569040171"
+local KNOWN_BG_IDS = {
+	["113997569040171"] = true,
+	["111846558754599"] = true,
+	["138685792879446"] = true
+}
+
+local function formatAssetId(raw)
+	local str = tostring(raw or ""):gsub("%s+", "")
+	if str == "" or str == "0" then return "" end
+	if str:match("^rbxassetid://") then return str end
+	local digits = str:match("%d+")
+	return digits and ("rbxassetid://" .. digits) or str
+end
+
+local function extractDigits(raw)
+	local d = tostring(raw or ""):match("%d+")
+	return d or "113997569040171"
+end
+
+local CONFIG_FILE = "KNY_HUB_WindUI_Config.json"
+local autoSaveEnabled = true
+
+local function getDefaultSavedState()
+	return {
+		bgId = "113997569040171",
+		bgPreset = "Default Void (113997569040171)",
+		bgTransparency = 65,
+		fovColor = { 124, 58, 237 },
+		espColor = { 124, 58, 237 },
+		hitboxColor = { 168, 85, 247 },
+		fovRadius = 195,
+		smoothness = 92,
+		aimDistance = 360,
+		aimPart = "Torso",
+		aimPrediction = true,
+		predictionScale = 1.0,
+		onlyWhileAiming = false,
+		showFOV = true,
+		ignoreTeam = true,
+		visibleOnly = false,
+		hitboxEnabled = false,
+		hitboxSize = 14,
+		hitboxTransparency = 0.55,
+		hitboxShowOutline = true,
+		espDistance = 2000,
+		bodyHighlight = true,
+		bypassEnabled = true,
+		walkSpeedValue = 28,
+		walkSpeedEnabled = false,
+		cameraZoomEnabled = false,
+		cameraZoomDistance = 60,
+		antiLagEnabled = false,
+		flyEnabled = false,
+		flySpeed = 48,
+		flySpinSpeed = 3.2,
+		minimapRadius = 300,
+		platformSpeed = 68,
+		minimapHeightAboveGround = 60
+	}
+end
+
+local savedState = getDefaultSavedState()
+
+local function canUseFiles()
+	return type(writefile) == "function" and type(readfile) == "function" and type(isfile) == "function"
+end
+
+local function saveConfigNow()
+	if not autoSaveEnabled or not canUseFiles() then return end
+	pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(savedState))
+	end)
+end
+
+local function loadConfigIfExists()
+	if not canUseFiles() then return end
+	pcall(function()
+		if isfile(CONFIG_FILE) then
+			local raw = readfile(CONFIG_FILE)
+			if type(raw) == "string" and #raw > 2 then
+				local decoded = HttpService:JSONDecode(raw)
+				if type(decoded) == "table" then
+					for k, v in pairs(decoded) do
+						savedState[k] = v
+					end
+				end
+			end
+		end
+	end)
+end
+
+loadConfigIfExists()
+savedState.hitboxSize = math.clamp(tonumber(savedState.hitboxSize) or 14, 2, 20)
+BypassConfig.enabled = savedState.bypassEnabled ~= false
+savedState.minimapHeightAboveGround = 60
+savedState.platformSpeed = 68
+
+if not KNOWN_BG_IDS[extractDigits(savedState.bgId)] then
+	savedState.bgId = "113997569040171"
+	savedState.bgPreset = "Default Void (113997569040171)"
+	saveConfigNow()
+end
+
+local function parseColorInput(val, fallback)
+	if typeof(val) == "Color3" then
+		return val
+	end
+	if type(val) == "table" then
+		local r = tonumber(val.R or val.r or val[1]) or 124
+		local g = tonumber(val.G or val.g or val[2]) or 58
+		local b = tonumber(val.B or val.b or val[3]) or 237
+		if r <= 1 and g <= 1 and b <= 1 and (val.R ~= nil or val[1] ~= nil) and (r > 0 or g > 0 or b > 0) then
+			return Color3.new(math.clamp(r, 0, 1), math.clamp(g, 0, 1), math.clamp(b, 0, 1))
+		end
+		return Color3.fromRGB(math.clamp(r, 0, 255), math.clamp(g, 0, 255), math.clamp(b, 0, 255))
+	end
+	if type(val) == "string" then
+		local clean = val:gsub("#", "")
+		if #clean == 6 and clean:match("^%x+$") then
+			return Color3.fromHex("#" .. clean)
+		end
+	end
+	return fallback
+end
+
+local function colorToRgbTable(c)
+	local col = parseColorInput(c, Color3.fromRGB(168, 85, 247))
+	return {
+		math.clamp(math.floor(col.R * 255 + 0.5), 0, 255),
+		math.clamp(math.floor(col.G * 255 + 0.5), 0, 255),
+		math.clamp(math.floor(col.B * 255 + 0.5), 0, 255)
+	}
+end
+
+local function rgbFromTable(t, fallback)
+	return parseColorInput(t, fallback)
+end
+
+local Window
+local activeBgId = extractDigits(savedState.bgId)
+
+local function isExistingBackgroundImage(img)
+	if not img or not img:IsA("ImageLabel") then return false end
+	local sz = img.AbsoluteSize
+	if sz.X < 250 or sz.Y < 180 then return false end
+	local imgStr = tostring(img.Image or "")
+	if imgStr:find("rbxthumb://", 1, true) then return false end
+	if imgStr:find(activeBgId, 1, true) then return true end
+	for id in pairs(KNOWN_BG_IDS) do
+		if imgStr:find(id, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function cleanOuterBackdrop(root)
+	if not root then return end
+	for _, obj in ipairs(root:GetDescendants()) do
+		if obj:IsA("Frame") or obj:IsA("ImageLabel") then
+			local n = string.lower(obj.Name)
+			local isOverlayName = n:find("backdrop")
+				or n:find("overlay")
+				or n:find("dim")
+				or n:find("blur")
+				or n:find("shadow")
+				or n:find("background")
+			local isLargeOuter = (obj.Size.X.Scale >= 0.85 and obj.Size.Y.Scale >= 0.85)
+				or (obj.AbsoluteSize.X > 650 and obj.AbsoluteSize.Y > 420)
+			local isDark = (obj.BackgroundColor3.R < 0.16)
+				and (obj.BackgroundColor3.G < 0.16)
+				and (obj.BackgroundColor3.B < 0.16)
+			local isProtectedBg = isExistingBackgroundImage(obj)
+				or n:find("custombg")
+				or n:find("wallpaper")
+				or n:find("bgimage")
+
+			if (isOverlayName or isLargeOuter) and isDark and not isProtectedBg then
+				pcall(function()
+					obj.BackgroundTransparency = 1
+					if obj:IsA("ImageLabel") and not n:find("bg") then
+						obj.ImageTransparency = 1
+					end
+				end)
+			end
+		end
+	end
+end
+
+local function triggerOuterCleanup()
+	task.defer(function()
+		for _, gui in ipairs({ CoreGui, player and player:FindFirstChild("PlayerGui") }) do
+			if gui then
+				cleanOuterBackdrop(gui)
+			end
+		end
+	end)
+end
+
+local function applyMenuAccentColor(newColor)
+	local col = parseColorInput(newColor, Color3.fromRGB(124, 58, 237))
+	local darker = Color3.new(
+		math.clamp(col.R * 0.35, 0, 1),
+		math.clamp(col.G * 0.35, 0, 1),
+		math.clamp(col.B * 0.35, 0, 1)
+	)
+	local softTint = Color3.new(
+		math.clamp(col.R * 0.22 + 0.03, 0, 1),
+		math.clamp(col.G * 0.22 + 0.03, 0, 1),
+		math.clamp(col.B * 0.22 + 0.03, 0, 1)
+	)
+
+	pcall(function()
+		if Window and type(Window.SetTheme) == "function" then
+			Window:SetTheme("NegroPuro")
+		end
+	end)
+
+	pcall(function()
+		for _, gui in ipairs({ CoreGui, player and player:FindFirstChild("PlayerGui") }) do
+			if gui then
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if desc:IsA("UIStroke") then
+						local parentGui = desc:FindFirstAncestorOfClass("ScreenGui")
+						if parentGui and parentGui.Name ~= "KNY_MinimapGui" then
+							desc.Color = col
+						end
+					elseif desc:IsA("TextLabel") or desc:IsA("TextButton") then
+						local n = string.lower(desc.Name)
+						if n:find("title") or n:find("header") or n:find("active") or n:find("selected") then
+							if desc.TextColor3.R > 0.35 or desc.TextColor3.B > 0.55 then
+								desc.TextColor3 = col
+							end
+						end
+					elseif desc:IsA("Frame") then
+						local n = string.lower(desc.Name)
+						if n:find("indicator") or n:find("sliderfill") or n:find("fill") or n:find("accent") or n:find("bar") then
+							if desc.BackgroundTransparency < 0.95 then
+								desc.BackgroundColor3 = col
+							end
+						elseif n:find("toggle") and desc.BackgroundTransparency < 0.9 then
+							if desc.BackgroundColor3.R > 0.25 or desc.BackgroundColor3.B > 0.45 then
+								desc.BackgroundColor3 = darker
+							else
+								desc.BackgroundColor3 = softTint
+							end
+						end
+					end
+				end
+			end
+		end
+	end)
+end
+
+local function applyBackgroundAsset(assetStr)
+	local formatted = formatAssetId(assetStr)
+	if formatted == "" then return end
+	local newDigits = extractDigits(formatted)
+	if not KNOWN_BG_IDS[newDigits] then return end
+
+	pcall(function()
+		if Window and type(Window.SetBackgroundImage) == "function" then
+			Window:SetBackgroundImage(formatted)
+		end
+	end)
+
+	pcall(function()
+		for _, gui in ipairs({ CoreGui, player and player:FindFirstChild("PlayerGui") }) do
+			if gui then
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if isExistingBackgroundImage(desc) then
+						desc.Image = formatted
+					end
+				end
+			end
+		end
+	end)
+
+	activeBgId = newDigits
+	triggerOuterCleanup()
+end
+
+local function applyBackgroundAlpha(alpha01)
+	pcall(function()
+		if Window and type(Window.SetBackgroundImageTransparency) == "function" then
+			Window:SetBackgroundImageTransparency(alpha01)
+		end
+	end)
+
+	pcall(function()
+		for _, gui in ipairs({ CoreGui, player and player:FindFirstChild("PlayerGui") }) do
+			if gui then
+				for _, desc in ipairs(gui:GetDescendants()) do
+					if isExistingBackgroundImage(desc) then
+						desc.ImageTransparency = alpha01
+					end
+				end
+			end
+		end
+	end)
+end
+
+local antiLagSnapshot = {
+	saved = false,
+	globalShadows = true,
+	lightingProps = {},
+	instanceProps = {}
+}
+local antiLagBusy = false
+
+local function captureAntiLagSnapshot()
+	if antiLagSnapshot.saved then return end
+	antiLagSnapshot.saved = true
+	antiLagSnapshot.globalShadows = pcall(function() return Lighting.GlobalShadows end) and Lighting.GlobalShadows or true
+
+	pcall(function()
+		for _, child in ipairs(Lighting:GetChildren()) do
+			if child:IsA("PostEffect") or child:IsA("Atmosphere") then
+				local entry = { inst = child, props = {} }
+				if child:IsA("PostEffect") then
+					entry.props.Enabled = child.Enabled
+				elseif child:IsA("Atmosphere") then
+					entry.props.Density = child.Density
+				end
+				table.insert(antiLagSnapshot.lightingProps, entry)
+			end
+		end
+	end)
+
+	pcall(function()
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			if obj:IsA("BasePart") then
+				table.insert(antiLagSnapshot.instanceProps, {
+					inst = obj,
+					Material = obj.Material,
+					CastShadow = obj.CastShadow
+				})
+			elseif obj:IsA("Decal") or obj:IsA("Texture") then
+				table.insert(antiLagSnapshot.instanceProps, {
+					inst = obj,
+					Transparency = obj.Transparency
+				})
+			elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+				table.insert(antiLagSnapshot.instanceProps, {
+					inst = obj,
+					Enabled = obj.Enabled
+				})
+			end
+		end
+	end)
+end
+
+local function setAntiLagState(enabled)
+	if antiLagBusy then return end
+	antiLagBusy = true
+
+	local ok, err = pcall(function()
+		if enabled then
+			captureAntiLagSnapshot()
+			Lighting.GlobalShadows = false
+			for _, item in ipairs(antiLagSnapshot.lightingProps) do
+				if item.inst and item.inst.Parent then
+					if item.inst:IsA("PostEffect") then
+						item.inst.Enabled = false
+					elseif item.inst:IsA("Atmosphere") then
+						item.inst.Density = 0
+					end
+				end
+			end
+
+			local count = 0
+			for _, obj in ipairs(Workspace:GetDescendants()) do
+				if obj:IsA("BasePart") and not (player.Character and obj:IsDescendantOf(player.Character)) then
+					pcall(function()
+						obj.Material = Enum.Material.SmoothPlastic
+						obj.CastShadow = false
+					end)
+				elseif obj:IsA("Decal") or obj:IsA("Texture") then
+					pcall(function()
+						obj.Transparency = 1
+					end)
+				elseif obj:IsA("ParticleEmitter") or obj:IsA("Trail") or obj:IsA("Beam") then
+					pcall(function()
+						obj.Enabled = false
+					end)
+				end
+				count += 1
+				if count % 400 == 0 then
+					task.wait()
+				end
+			end
+		else
+			if not antiLagSnapshot.saved then return end
+			Lighting.GlobalShadows = antiLagSnapshot.globalShadows
+			for _, item in ipairs(antiLagSnapshot.lightingProps) do
+				if item.inst and item.inst.Parent then
+					for k, v in pairs(item.props) do
+						item.inst[k] = v
+					end
+				end
+			end
+
+			local count = 0
+			for _, item in ipairs(antiLagSnapshot.instanceProps) do
+				if item.inst and item.inst.Parent then
+					pcall(function()
+						for k, v in pairs(item) do
+							if k ~= "inst" then
+								item.inst[k] = v
+							end
+						end
+					end)
+				end
+				count += 1
+				if count % 400 == 0 then
+					task.wait()
+				end
+			end
+		end
+	end)
+
+	antiLagBusy = false
+	if not ok then
+		warn("[KNY_HUB] Anti-Lag:", tostring(err))
+	end
+end
+
+local function rejoinCurrentServer()
+	local placeId = game.PlaceId
+	local jobId = game.JobId
+	pcall(function()
+		if jobId and jobId ~= "" then
+			TeleportService:TeleportToPlaceInstance(placeId, jobId, player)
+		else
+			TeleportService:Teleport(placeId, player)
+		end
+	end)
+end
+
+local function fetchWindUI()
+	local sources = {
+		"https://github.com/Footagesus/WindUI/releases/latest/download/main.lua",
+		"https://raw.githubusercontent.com/Footagesus/WindUI/main/main.lua"
+	}
+	for _, url in ipairs(sources) do
+		local ok, res = pcall(function()
+			return game:HttpGet(url, true)
+		end)
+		if not ok or type(res) ~= "string" or #res < 100 then
+			ok, res = pcall(function()
+				return game:HttpGet(url)
+			end)
+		end
+		if ok and type(res) == "string" and #res >= 100 then
+			local fn, err = loadstring(res)
+			if type(fn) == "function" then
+				local okRun, lib = pcall(fn)
+				if okRun and type(lib) == "table" then
+					return lib
+				end
+			else
+				warn("[KNY_HUB] Error loadstring:", tostring(err))
+			end
+		end
+	end
+	return nil
+end
+
+local WindUI = fetchWindUI()
+if not WindUI then
+	warn("[KNY_HUB] Falló la descarga/carga de WindUI.")
+	return
+end
+
+local initialThemeHex = "#" .. rgbFromTable(savedState.fovColor, Color3.fromRGB(124, 58, 237)):ToHex()
+
+pcall(function()
+	if type(WindUI.AddTheme) == "function" then
+		WindUI:AddTheme({
+			Name = "NegroPuro",
+			Accent = initialThemeHex,
+			Dialog = "#050508",
+			Outline = initialThemeHex,
+			Text = "#FFFFFF",
+			Placeholder = "#B4B4C2",
+			Background = "#040406",
+			Button = "#0D0D14",
+			Icon = "#D8B4FE"
+		})
+	end
+end)
+
+local initialBgAsset = formatAssetId(savedState.bgId)
+if initialBgAsset == "" or not KNOWN_BG_IDS[extractDigits(initialBgAsset)] then
+	initialBgAsset = DEFAULT_BG_ID
+	savedState.bgId = "113997569040171"
+	savedState.bgPreset = "Default Void (113997569040171)"
+end
+local initialAlpha = math.clamp((tonumber(savedState.bgTransparency) or 65) / 100, 0, 1)
+
+for _, attempt in ipairs({
+	function()
+		return WindUI:CreateWindow({
+			Title = "KNY_HUB",
+			Icon = "sparkles",
+			Author = "By Kenny",
+			Folder = "KNY_WindConfig",
+			Size = UDim2.fromOffset(390, 310),
+			Open = true,
+			Transparent = true,
+			Theme = "NegroPuro",
+			Background = initialBgAsset,
+			BackgroundImageTransparency = initialAlpha,
+			User = { Enabled = true, Anonymous = false }
+		})
+	end,
+	function()
+		return WindUI:CreateWindow({
+			Title = "KNY_HUB",
+			Size = UDim2.fromOffset(390, 310),
+			Open = true,
+			Background = initialBgAsset,
+			BackgroundImageTransparency = initialAlpha
+		})
+	end,
+	function()
+		return WindUI:CreateWindow({
+			Title = "KNY_HUB"
+		})
+	end
+}) do
+	local ok, win = pcall(attempt)
+	if ok and win then
+		Window = win
+		break
+	end
+end
+
+if not Window then
+	warn("[KNY_HUB] No se pudo crear la ventana.")
+	return
+end
+
+pcall(function()
+	if type(Window.Open) == "function" then
+		Window:Open()
+	end
+end)
+
+triggerOuterCleanup()
+task.delay(0.35, function()
+	triggerOuterCleanup()
+	applyMenuAccentColor(rgbFromTable(savedState.fovColor, Color3.fromRGB(124, 58, 237)))
+end)
+
+local function isEnemyPlayer(targetPlr, ignoreTeam)
+	if not targetPlr or targetPlr == player then return false end
+	if not ignoreTeam then return true end
+	if player.Team ~= nil and targetPlr.Team ~= nil then
+		return player.Team ~= targetPlr.Team
+	end
+	if player.TeamColor ~= nil and targetPlr.TeamColor ~= nil then
+		return player.TeamColor ~= targetPlr.TeamColor
+	end
+	return true
+end
+
+local function isCharAlive(char)
+	if not char or not char.Parent then return false end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return hum ~= nil and hum.Health > 0
+end
+
+local moveConfig = {
+	walkEnabled = savedState.walkSpeedEnabled == true,
+	walkSpeed = math.clamp(tonumber(savedState.walkSpeedValue) or 28, 16, 123),
+	defaultWalkSpeed = 16,
+	zoomEnabled = savedState.cameraZoomEnabled == true,
+	zoomDistance = math.clamp(tonumber(savedState.cameraZoomDistance) or 60, 5, 120),
+	flyEnabled = savedState.flyEnabled == true,
+	flySpeed = math.clamp(tonumber(savedState.flySpeed) or 48, 15, 140),
+	flySpinSpeed = math.clamp(tonumber(savedState.flySpinSpeed) or 3.2, 0.8, 10),
+	flyVerticalBias = 0
+}
+
+local savedMinZoom, savedMaxZoom
+local currentSpinYaw = 0
+local hoverAnchorY = nil
+local platformRideActive = false
+local rideToken = 0
+local flyWalkAnimTrack = nil
+local flyWalkAnimChar = nil
+
+local function getCharacterRootAndHum()
+	local char = player.Character
+	if not char then return nil, nil end
+	local root = char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso")
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	return root, hum
+end
+
+local function stopFlyWalkAnim()
+	if flyWalkAnimTrack then
+		pcall(function()
+			flyWalkAnimTrack:Stop(0.1)
+			flyWalkAnimTrack:Destroy()
+		end)
+		flyWalkAnimTrack = nil
+	end
+	flyWalkAnimChar = nil
+end
+
+local function ensureFlyWalkAnim(char, hum)
+	if not char or not hum then return end
+	if flyWalkAnimChar == char and flyWalkAnimTrack and flyWalkAnimTrack.IsPlaying then
+		return
+	end
+	stopFlyWalkAnim()
+	flyWalkAnimChar = char
+
+	local animId = "rbxassetid://507777826"
+	pcall(function()
+		local animateScript = char:FindFirstChild("Animate")
+		local walkObj = animateScript and animateScript:FindFirstChild("walk")
+		local walkAnim = walkObj and walkObj:FindFirstChildOfClass("Animation")
+		if walkAnim and walkAnim.AnimationId and walkAnim.AnimationId ~= "" then
+			animId = walkAnim.AnimationId
+		end
+	end)
+
+	pcall(function()
+		local animator = hum:FindFirstChildOfClass("Animator") or Instance.new("Animator", hum)
+		local anim = Instance.new("Animation")
+		anim.AnimationId = animId
+		local track = animator:LoadAnimation(anim)
+		track.Priority = Enum.AnimationPriority.Movement
+		track.Looped = true
+		track:Play(0.1)
+		track:AdjustSpeed(1.15)
+		flyWalkAnimTrack = track
+	end)
+end
+
+local function applyWalkSpeedState()
+	local char = player.Character
+	local hum = char and char:FindFirstChildOfClass("Humanoid")
+	if not hum then return end
+	pcall(function()
+		if moveConfig.walkEnabled then
+			hum.WalkSpeed = moveConfig.walkSpeed
+		elseif hum.WalkSpeed ~= moveConfig.defaultWalkSpeed then
+			hum.WalkSpeed = moveConfig.defaultWalkSpeed
+		end
+	end)
+end
+
+local function applyCameraZoomState()
+	pcall(function()
+		if moveConfig.zoomEnabled then
+			if savedMinZoom == nil then savedMinZoom = player.CameraMinZoomDistance end
+			if savedMaxZoom == nil then savedMaxZoom = player.CameraMaxZoomDistance end
+			player.CameraMinZoomDistance = 0.5
+			player.CameraMaxZoomDistance = math.clamp(moveConfig.zoomDistance, 5, 120)
+		else
+			player.CameraMinZoomDistance = savedMinZoom or 0.5
+			player.CameraMaxZoomDistance = savedMaxZoom or 128
+		end
+	end)
+end
+
+local function updateMobileFlight(dt)
+	if not moveConfig.flyEnabled or platformRideActive then
+		hoverAnchorY = nil
+		stopFlyWalkAnim()
+		return
+	end
+	local root, hum = getCharacterRootAndHum()
+	local cam = Workspace.CurrentCamera
+	if not root or not hum then return end
+
+	ensureFlyWalkAnim(player.Character, hum)
+
+	dt = math.clamp(dt or (1 / 60), 0.001, 0.05)
+	currentSpinYaw = (currentSpinYaw + moveConfig.flySpinSpeed * dt) % (math.pi * 2)
+
+	local moveDir = hum.MoveDirection
+	local hasHorizontalInput = moveDir.Magnitude > 0.05
+	local verticalDir = moveConfig.flyVerticalBias
+
+	if hoverAnchorY == nil then
+		hoverAnchorY = root.Position.Y
+	end
+
+	local nextPos = root.Position
+	local desiredVel = Vector3.zero
+	if hasHorizontalInput then
+		local horiz = Vector3.new(moveDir.X, 0, moveDir.Z).Unit
+		local pitchY = (cam and cam.CFrame.LookVector.Y or 0) * 0.45
+		local dirVec = (horiz + Vector3.new(0, pitchY + verticalDir * 0.75, 0)).Unit
+		desiredVel = dirVec * moveConfig.flySpeed
+		nextPos = nextPos + desiredVel * dt
+		hoverAnchorY = nextPos.Y
+	elseif math.abs(verticalDir) > 0.05 then
+		desiredVel = Vector3.new(0, verticalDir * moveConfig.flySpeed * 0.75, 0)
+		hoverAnchorY = hoverAnchorY + desiredVel.Y * dt
+		nextPos = Vector3.new(nextPos.X, hoverAnchorY, nextPos.Z)
+	else
+		nextPos = Vector3.new(nextPos.X, hoverAnchorY, nextPos.Z)
+	end
+
+	pcall(function()
+		if hum.PlatformStand then
+			hum.PlatformStand = false
+		end
+		if hum:GetState() == Enum.HumanoidStateType.Freefall then
+			hum:ChangeState(Enum.HumanoidStateType.Running)
+		end
+		if hasHorizontalInput then
+			hum:Move(Vector3.new(moveDir.X, 0, moveDir.Z), false)
+		end
+		root.AssemblyLinearVelocity = desiredVel
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.CFrame = CFrame.new(nextPos) * CFrame.Angles(0, currentSpinYaw, 0)
+		if flyWalkAnimTrack and flyWalkAnimTrack.IsPlaying then
+			flyWalkAnimTrack:AdjustSpeed(hasHorizontalInput and 1.35 or 0.95)
+		end
+	end)
+end
+
+player.CharacterAdded:Connect(function(char)
+	hoverAnchorY = nil
+	rideToken += 1
+	platformRideActive = false
+	stopFlyWalkAnim()
+	char:WaitForChild("Humanoid", 5)
+	task.wait(0.15)
+	applyWalkSpeedState()
+	applyCameraZoomState()
+end)
+
+local activePlatformPart = nil
+
+local function destroyRidePlatform()
+	if activePlatformPart then
+		pcall(function()
+			activePlatformPart:Destroy()
+		end)
+		activePlatformPart = nil
+	end
+end
+
+local function cancelRidePlatform()
+	rideToken += 1
+	platformRideActive = false
+	destroyRidePlatform()
+end
+
+local function createRidePlatformAt(pos)
+	destroyRidePlatform()
+	local part = Instance.new("Part")
+	part.Name = "KNY_WhiteRidePlatform"
+	part.Size = Vector3.new(8, 1.2, 8)
+	part.Material = Enum.Material.SmoothPlastic
+	part.Color = Color3.fromRGB(255, 255, 255)
+	part.Transparency = 0.05
+	part.Anchored = true
+	part.CanCollide = true
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	part.CFrame = CFrame.new(pos)
+	part.Parent = Workspace
+	activePlatformPart = part
+	return part
+end
+
+local function rideWhitePlatformToWorldPos(targetWorldPos)
+	local root, hum = getCharacterRootAndHum()
+	if not root or not hum or not targetWorldPos then return end
+
+	rideToken += 1
+	local myToken = rideToken
+	platformRideActive = true
+	hoverAnchorY = nil
+	ensureFlyWalkAnim(player.Character, hum)
+
+	local speed = tonumber(savedState.platformSpeed) or 68
+	local startPos = root.Position
+	local platformPos = Vector3.new(startPos.X, startPos.Y - 3.6, startPos.Z)
+	local plat = createRidePlatformAt(platformPos)
+
+	pcall(function()
+		hum.PlatformStand = false
+		hum:ChangeState(Enum.HumanoidStateType.Running)
+		root.AssemblyLinearVelocity = Vector3.zero
+		root.AssemblyAngularVelocity = Vector3.zero
+		root.CFrame = CFrame.new(platformPos + Vector3.new(0, 3.7, 0))
+	end)
+
+	local destPlatformPos = Vector3.new(targetWorldPos.X, targetWorldPos.Y - 3.6, targetWorldPos.Z)
+
+	while rideToken == myToken and platformRideActive and plat and plat.Parent and root and root.Parent and hum and hum.Health > 0 do
+		local dt = math.clamp(RunService.Heartbeat:Wait(), 0.001, 0.05)
+		if rideToken ~= myToken or not platformRideActive then break end
+
+		local currentPlatPos = plat.Position
+		local delta = destPlatformPos - currentPlatPos
+		local dist = delta.Magnitude
+
+		if dist <= 1.25 then
+			pcall(function()
+				plat.CFrame = CFrame.new(destPlatformPos)
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.AssemblyAngularVelocity = Vector3.zero
+				root.CFrame = CFrame.new(destPlatformPos + Vector3.new(0, 3.7, 0))
+				hum:Move(Vector3.zero, false)
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end)
+			break
+		end
+
+		local dirUnit = delta.Unit
+		local stepDist = math.min(dist, speed * dt)
+		local nextPlatPos = currentPlatPos + dirUnit * stepDist
+		local flatDir = Vector3.new(dirUnit.X, 0, dirUnit.Z)
+		if flatDir.Magnitude > 0.01 then
+			flatDir = flatDir.Unit
+		else
+			flatDir = root.CFrame.LookVector
+		end
+
+		pcall(function()
+			plat.CFrame = CFrame.new(nextPlatPos)
+			root.AssemblyLinearVelocity = dirUnit * speed
+			root.AssemblyAngularVelocity = Vector3.zero
+			root.CFrame = CFrame.lookAt(nextPlatPos + Vector3.new(0, 3.7, 0), nextPlatPos + Vector3.new(0, 3.7, 0) + flatDir)
+			hum:Move(flatDir, false)
+			if hum:GetState() == Enum.HumanoidStateType.Freefall then
+				hum:ChangeState(Enum.HumanoidStateType.Running)
+			end
+			if flyWalkAnimTrack and flyWalkAnimTrack.IsPlaying then
+				flyWalkAnimTrack:AdjustSpeed(1.35)
+			end
+		end)
+	end
+
+	stopFlyWalkAnim()
+	if rideToken == myToken then
+		platformRideActive = false
+		hoverAnchorY = root and root.Position.Y or nil
+		task.delay(0.35, function()
+			if rideToken == myToken and activePlatformPart == plat then
+				destroyRidePlatform()
+			end
+		end)
+	end
+end
+
+local isRefreshingPlayerList = false
+local selectedTeleportPlayer = nil
+
+local function teleportToPlayerName(targetLabel)
+	if not targetLabel or targetLabel == "" or targetLabel == "Sin otros jugadores" then
+		return false
+	end
+	local cleanName = tostring(targetLabel):match("^[^%(]+")
+	cleanName = tostring(cleanName or targetLabel):gsub("%s+$", "")
+
+	local targetPlr = Players:FindFirstChild(cleanName)
+	if not targetPlr then
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= player and (plr.Name == cleanName or plr.DisplayName == cleanName) then
+				targetPlr = plr
+				break
+			end
+		end
+	end
+
+	if not targetPlr or targetPlr == player then return false end
+	local targetChar = targetPlr.Character
+	local targetRoot = targetChar and (targetChar:FindFirstChild("HumanoidRootPart") or targetChar:FindFirstChild("UpperTorso") or targetChar:FindFirstChild("Torso") or targetChar:FindFirstChild("Head"))
+	local myChar = player.Character
+	local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChild("UpperTorso") or myChar:FindFirstChild("Torso"))
+
+	if targetRoot and myRoot then
+		cancelRidePlatform()
+		pcall(function()
+			myRoot.AssemblyLinearVelocity = Vector3.zero
+			myRoot.CFrame = targetRoot.CFrame + Vector3.new(0, 3, 0)
+		end)
+		return true
+	end
+	return false
+end
+
+local function getPlayerListOptions()
+	local list = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			table.insert(list, plr.Name)
+		end
+	end
+	if #list == 0 then
+		table.insert(list, "Sin otros jugadores")
+	end
+	return list
+end
+
+local espConfig = {
+	enabled = false,
+	bodyHighlight = savedState.bodyHighlight ~= false,
+	ignoreTeam = savedState.ignoreTeam ~= false,
+	maxDistance = tonumber(savedState.espDistance) or 2000,
+	color = rgbFromTable(savedState.espColor, Color3.fromRGB(124, 58, 237))
+}
+
+local highlightFolder = Instance.new("Folder")
+highlightFolder.Name = "WindUI_ESP_Highlights"
+pcall(function() highlightFolder.Parent = CoreGui end)
+if not highlightFolder.Parent then
+	highlightFolder.Parent = player:WaitForChild("PlayerGui")
+end
+
+local espCache = {}
+
+local function hidePlayerESP(entry)
+	if not entry or not entry.Highlight then return end
+	entry.Highlight.Enabled = false
+	entry.Highlight.Adornee = nil
+end
+
+local function hideAllESP()
+	for _, entry in pairs(espCache) do
+		hidePlayerESP(entry)
+	end
+end
+
+local function ensurePlayerESP(plr)
+	if plr == player or espCache[plr] then return end
+	local hl = Instance.new("Highlight")
+	hl.Name = "ESP_HL_" .. plr.Name
+	hl.FillColor = espConfig.color
+	hl.OutlineColor = espConfig.color
+	hl.FillTransparency = 0.5
+	hl.OutlineTransparency = 0
+	hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+	hl.Enabled = false
+	hl.Parent = highlightFolder
+
+	espCache[plr] = { Highlight = hl }
+end
+
+local function clearPlayerESP(plr)
+	local entry = espCache[plr]
+	if not entry then return end
+	if entry.Highlight then pcall(function() entry.Highlight:Destroy() end) end
+	espCache[plr] = nil
+end
+
+local function updateESPFrame(cam)
+	if not espConfig.enabled or not espConfig.bodyHighlight then
+		hideAllESP()
+		return
+	end
+	local camPos = cam.CFrame.Position
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr ~= player then
+			if not espCache[plr] then ensurePlayerESP(plr) end
+			local entry = espCache[plr]
+			local char = plr.Character
+			local hum = char and char:FindFirstChildOfClass("Humanoid")
+			local root = char and (char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso") or char:FindFirstChild("UpperTorso"))
+
+			if not char or not char.Parent or not root or not hum or hum.Health <= 0 or not isEnemyPlayer(plr, espConfig.ignoreTeam) then
+				hidePlayerESP(entry)
+			elseif (root.Position - camPos).Magnitude > espConfig.maxDistance then
+				hidePlayerESP(entry)
+			else
+				entry.Highlight.Adornee = char
+				entry.Highlight.FillColor = espConfig.color
+				entry.Highlight.OutlineColor = espConfig.color
+				entry.Highlight.Enabled = true
+			end
+		end
+	end
+end
+
+-- ============================================================================
+-- 1. SISTEMA DE HITBOX SIN BUG EN PISO (CANCOLLIDE=FALSE + MASSLESS=TRUE)
+-- ============================================================================
+local HitboxConfig = {
+	Enabled = savedState.hitboxEnabled == true,
+	Size = math.clamp(tonumber(savedState.hitboxSize) or 14, 2, 20),
+	Transparency = math.clamp(tonumber(savedState.hitboxTransparency) or 0.55, 0, 0.9),
+	IgnoreTeam = savedState.ignoreTeam ~= false,
+	Color = rgbFromTable(savedState.hitboxColor, Color3.fromRGB(168, 85, 247)),
+	ShowOutline = savedState.hitboxShowOutline ~= false
+}
+
+local HitboxManager = {
+	SavedParts = {},
+	Adornments = {},
+	Boxes = {},
+	LastSignature = ""
+}
+
+local function getHitboxCollisionParts(character)
+	local result = {}
+	for _, name in ipairs({ "UpperTorso", "Torso", "HumanoidRootPart" }) do
+		local p = character:FindFirstChild(name)
+		if p and p:IsA("BasePart") then
+			table.insert(result, p)
+			break
+		end
+	end
+	return result
+end
+
+local function ensureHitboxVisuals(part, sizeVec, color, transparency, showOutline)
+	local adorn = HitboxManager.Adornments[part]
+	if not adorn or not adorn.Parent then
+		adorn = Instance.new("BoxHandleAdornment")
+		adorn.Name = "KNY_HitboxAdorn"
+		adorn.AlwaysOnTop = true
+		adorn.ZIndex = 10
+		adorn.Adornee = part
+		adorn.Parent = Workspace:FindFirstChildOfClass("Terrain") or Workspace
+		HitboxManager.Adornments[part] = adorn
+	end
+	adorn.Adornee = part
+	adorn.Size = sizeVec
+	adorn.Color3 = color
+	adorn.Transparency = math.clamp(transparency, 0.15, 0.78)
+	adorn.Visible = true
+
+	if showOutline then
+		local box = HitboxManager.Boxes[part]
+		if not box or not box.Parent then
+			box = Instance.new("SelectionBox")
+			box.Name = "KNY_HitboxBox"
+			box.LineThickness = 0.06
+			box.SurfaceTransparency = math.clamp(transparency + 0.15, 0.25, 0.85)
+			box.Adornee = part
+			pcall(function() box.Parent = CoreGui end)
+			if not box.Parent then
+				box.Parent = part
+			end
+			HitboxManager.Boxes[part] = box
+		end
+		box.Adornee = part
+		box.Color3 = color
+		box.SurfaceColor3 = color
+		box.SurfaceTransparency = math.clamp(transparency + 0.15, 0.25, 0.85)
+		box.Visible = true
+	else
+		local box = HitboxManager.Boxes[part]
+		if box then
+			pcall(function() box:Destroy() end)
+			HitboxManager.Boxes[part] = nil
+		end
+	end
+end
+
+local function destroyHitboxVisuals(part)
+	local adorn = HitboxManager.Adornments[part]
+	if adorn then
+		pcall(function() adorn:Destroy() end)
+		HitboxManager.Adornments[part] = nil
+	end
+	local box = HitboxManager.Boxes[part]
+	if box then
+		pcall(function() box:Destroy() end)
+		HitboxManager.Boxes[part] = nil
+	end
+end
+
+local function restoreHitboxPart(part)
+	destroyHitboxVisuals(part)
+	local saved = HitboxManager.SavedParts[part]
+	if saved and part and part.Parent then
+		pcall(function()
+			part.Size = saved.Size
+			part.Transparency = saved.Transparency
+			part.CanCollide = saved.CanCollide
+			part.Massless = saved.Massless
+			part.Material = saved.Material
+			part.Color = saved.Color
+		end)
+	end
+	HitboxManager.SavedParts[part] = nil
+end
+
+function HitboxManager:ClearAll()
+	self.LastSignature = ""
+	for part in pairs(self.SavedParts) do
+		restoreHitboxPart(part)
+	end
+	for part in pairs(self.Adornments) do
+		destroyHitboxVisuals(part)
+	end
+	for part in pairs(self.Boxes) do
+		destroyHitboxVisuals(part)
+	end
+end
+
+function HitboxManager:Sync(force)
+	if not HitboxConfig.Enabled then
+		if next(self.SavedParts) ~= nil or next(self.Adornments) ~= nil or next(self.Boxes) ~= nil then
+			self:ClearAll()
+		end
+		return
+	end
+
+	local sizeNum = math.clamp(tonumber(HitboxConfig.Size) or 14, 2, 20)
+	local transNum = math.clamp(tonumber(HitboxConfig.Transparency) or 0.55, 0, 0.9)
+	local sizeVec = Vector3.new(sizeNum, sizeNum, sizeNum)
+	local activeParts = {}
+	local sigTokens = {
+		tostring(sizeNum),
+		tostring(transNum),
+		tostring(HitboxConfig.IgnoreTeam),
+		tostring(HitboxConfig.ShowOutline),
+		tostring(HitboxConfig.Color)
+	}
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isEnemyPlayer(plr, HitboxConfig.IgnoreTeam) and isCharAlive(plr.Character) then
+			for _, part in ipairs(getHitboxCollisionParts(plr.Character)) do
+				activeParts[part] = true
+				table.insert(sigTokens, part:GetDebugId())
+			end
+		end
+	end
+
+	table.sort(sigTokens)
+	local sig = table.concat(sigTokens, "|")
+	if not force and sig == self.LastSignature then
+		return
+	end
+	self.LastSignature = sig
+
+	for part in pairs(activeParts) do
+		if not self.SavedParts[part] then
+			local currentMassless = false
+			pcall(function() currentMassless = part.Massless end)
+			self.SavedParts[part] = {
+				Size = part.Size,
+				Transparency = part.Transparency,
+				CanCollide = part.CanCollide,
+				Massless = currentMassless,
+				Material = part.Material,
+				Color = part.Color
+			}
+		end
+
+		pcall(function()
+			part.CanCollide = false
+			part.Massless = true
+			part.Size = sizeVec
+			part.Color = HitboxConfig.Color
+			part.Material = Enum.Material.SmoothPlastic
+			if part.Name ~= "HumanoidRootPart" then
+				part.Transparency = transNum
+			end
+		end)
+
+		ensureHitboxVisuals(part, sizeVec, HitboxConfig.Color, transNum, HitboxConfig.ShowOutline)
+	end
+
+	for part in pairs(self.SavedParts) do
+		if not activeParts[part] then
+			restoreHitboxPart(part)
+		end
+	end
+end
+
+-- ============================================================================
+-- 2. AIM ASSIST AJUSTADO A CAMARA SCRIPTABLE + FOV DINAMICO (MOVIL)
+-- ============================================================================
+local AimAssistConfig = {
+	Enabled = false,
+	FOVRadius = tonumber(savedState.fovRadius) or 195,
+	MaxDistance = tonumber(savedState.aimDistance) or 360,
+	Smoothness = math.clamp((tonumber(savedState.smoothness) or 92) / 100, 0.05, 1),
+	TargetPart = tostring(savedState.aimPart or "Torso"),
+	Prediction = savedState.aimPrediction ~= false,
+	PredictionScale = tonumber(savedState.predictionScale) or 1.0,
+	IgnoreTeam = savedState.ignoreTeam ~= false,
+	WallCheck = savedState.visibleOnly == true,
+	ShowFOV = savedState.showFOV ~= false,
+	FOVColor = rgbFromTable(savedState.fovColor, Color3.fromRGB(124, 58, 237)),
+	OnlyWhileHolding = savedState.onlyWhileAiming == true
+}
+
+local isHoldingAim = false
+pcall(function()
+	UserInputService.InputBegan:Connect(function(input, gp)
+		if gp then return end
+		if input.UserInputType == Enum.UserInputType.MouseButton2
+			or input.UserInputType == Enum.UserInputType.Touch
+			or input.KeyCode == Enum.KeyCode.ButtonL2 then
+			isHoldingAim = true
+		end
+	end)
+	UserInputService.InputEnded:Connect(function(input)
+		if input.UserInputType == Enum.UserInputType.MouseButton2
+			or input.UserInputType == Enum.UserInputType.Touch
+			or input.KeyCode == Enum.KeyCode.ButtonL2 then
+			isHoldingAim = false
+		end
+	end)
+end)
+
+local fovCircle = nil
+pcall(function()
+	if Drawing and type(Drawing.new) == "function" then
+		fovCircle = Drawing.new("Circle")
+		fovCircle.Thickness = 1.6
+		fovCircle.NumSides = 64
+		fovCircle.Filled = false
+		fovCircle.Color = AimAssistConfig.FOVColor
+		fovCircle.Visible = false
+	end
+end)
+
+local function getEffectiveFOVRadius(camera)
+	local baseRadius = tonumber(AimAssistConfig.FOVRadius) or 195
+	local currentFov = 70
+	pcall(function()
+		if camera and tonumber(camera.FieldOfView) then
+			currentFov = math.clamp(tonumber(camera.FieldOfView), 20, 120)
+		end
+	end)
+	-- En juegos con FOV reducido (p. ej. ~39 en camara/mira), escalamos suavemente el radio
+	-- para mantener una deteccion coherente en pantalla tactil.
+	local fovFactor = math.clamp(70 / currentFov, 0.75, 1.55)
+	return math.clamp(baseRadius * fovFactor, 35, 420)
+end
+
+local function getAimTargetPart(char, preferred)
+	if not char then return nil end
+	if preferred == "Head" then
+		return char:FindFirstChild("Head") or char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart")
+	end
+	return char:FindFirstChild("UpperTorso") or char:FindFirstChild("Torso") or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Head")
+end
+
+local function hasLineOfSight(camera, targetPart, targetPos)
+	if not AimAssistConfig.WallCheck then
+		return true
+	end
+	local origin = camera.CFrame.Position
+	local direction = targetPos - origin
+	if direction.Magnitude <= 0.01 then
+		return true
+	end
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	local excludeList = { camera, highlightFolder }
+	if player.Character then
+		table.insert(excludeList, player.Character)
+	end
+	params.FilterDescendantsInstances = excludeList
+
+	local ok, result = pcall(function()
+		return Workspace:Raycast(origin, direction, params)
+	end)
+	if not ok or not result then
+		return true
+	end
+	return result.Instance:IsDescendantOf(targetPart.Parent)
+end
+
+local function computePredictedAimPos(char, part, refPos)
+	local pos = part.Position
+	if not AimAssistConfig.Prediction or not char then return pos end
+	local root = char:FindFirstChild("HumanoidRootPart") or part
+	local vel = Vector3.zero
+	pcall(function()
+		vel = root.AssemblyLinearVelocity
+	end)
+	if vel.Magnitude > 1.2 then
+		local dist = (pos - refPos).Magnitude
+		local leadTime = math.clamp(dist / 280, 0, 0.25) * (tonumber(AimAssistConfig.PredictionScale) or 1.0)
+		pos = pos + Vector3.new(vel.X * leadTime, vel.Y * leadTime * 0.45, vel.Z * leadTime)
+	end
+	return pos
+end
+
+local function findBestAimTarget(camera)
+	if not camera then return nil end
+	local vp = camera.ViewportSize
+	local center = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+
+	local myChar = player.Character
+	local myRoot = myChar and (myChar:FindFirstChild("HumanoidRootPart") or myChar:FindFirstChild("Head"))
+	local refPos = myRoot and myRoot.Position or camera.CFrame.Position
+
+	local maxFov = getEffectiveFOVRadius(camera)
+	local maxDist = tonumber(AimAssistConfig.MaxDistance) or 360
+	local bestScreenDist = maxFov
+	local bestPos = nil
+
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if isEnemyPlayer(plr, AimAssistConfig.IgnoreTeam) and isCharAlive(plr.Character) then
+			local part = getAimTargetPart(plr.Character, AimAssistConfig.TargetPart)
+			if part and (part.Position - refPos).Magnitude <= maxDist then
+				local goalPos = computePredictedAimPos(plr.Character, part, refPos)
+				local screenPt, onScreen = camera:WorldToViewportPoint(goalPos)
+				if onScreen and screenPt.Z > 0 then
+					local screenDist = (Vector2.new(screenPt.X, screenPt.Y) - center).Magnitude
+					if screenDist <= bestScreenDist and hasLineOfSight(camera, part, goalPos) then
+						bestScreenDist = screenDist
+						bestPos = goalPos
+					end
+				end
+			end
+		end
+	end
+
+	return bestPos
+end
+
+local function updateAimAssist(camera, dt)
+	local effectiveRadius = getEffectiveFOVRadius(camera)
+	if fovCircle then
+		pcall(function()
+			local vp = camera.ViewportSize
+			fovCircle.Visible = AimAssistConfig.Enabled and AimAssistConfig.ShowFOV
+			fovCircle.Position = Vector2.new(vp.X * 0.5, vp.Y * 0.5)
+			fovCircle.Radius = effectiveRadius
+			fovCircle.Color = AimAssistConfig.FOVColor
+		end)
+	end
+
+	if not AimAssistConfig.Enabled then return end
+	if AimAssistConfig.OnlyWhileHolding and not isHoldingAim then return end
+
+	local targetPos = findBestAimTarget(camera)
+	if not targetPos then return end
+
+	local clampedDt = math.clamp(dt or (1 / 60), 0.001, 0.05)
+	local smooth = math.clamp(tonumber(AimAssistConfig.Smoothness) or 0.35, 0.05, 1)
+	local isScriptable = false
+	pcall(function()
+		isScriptable = (camera.CameraType == Enum.CameraType.Scriptable)
+	end)
+	-- Si la camara esta en Scriptable, usamos un factor ligeramente mas contenido para evitar peleas
+	-- con el controlador de camara del juego.
+	local rate = isScriptable and (5 + smooth * 18) or (8 + smooth * 32)
+	local alpha = smooth >= 0.99 and 1 or math.clamp(1 - math.exp(-rate * clampedDt), 0.05, 1)
+
+	pcall(function()
+		local currentCF = camera.CFrame
+		local desiredCF = CFrame.lookAt(currentCF.Position, targetPos)
+		camera.CFrame = currentCF:Lerp(desiredCF, alpha)
+	end)
+end
+
+local isRefreshingPlayerList = false
+local refreshTeleportList
+
+local function bindPlayerEvents(plr)
+	if plr == player then return end
+	plr.CharacterAdded:Connect(function(char)
+		char:WaitForChild("HumanoidRootPart", 5)
+		task.wait(0.1)
+		if HitboxConfig.Enabled then
+			HitboxManager:Sync(true)
+		end
+	end)
+	plr.CharacterRemoving:Connect(function()
+		if HitboxConfig.Enabled then
+			task.defer(function()
+				HitboxManager:Sync(true)
+			end)
+		end
+	end)
+end
+
+for _, plr in ipairs(Players:GetPlayers()) do
+	ensurePlayerESP(plr)
+	bindPlayerEvents(plr)
+end
+
+Players.PlayerAdded:Connect(function(plr)
+	ensurePlayerESP(plr)
+	bindPlayerEvents(plr)
+	if refreshTeleportList then refreshTeleportList() end
+end)
+
+Players.PlayerRemoving:Connect(function(plr)
+	clearPlayerESP(plr)
+	if refreshTeleportList then refreshTeleportList() end
+end)
+
+local elapsedHitboxSync = 0
+RunService.RenderStepped:Connect(function(dt)
+	local cam = Workspace.CurrentCamera
+	if not cam then return end
+
+	pcall(updateESPFrame, cam)
+
+	elapsedHitboxSync += (dt or (1 / 60))
+	if elapsedHitboxSync >= 0.25 then
+		elapsedHitboxSync = 0
+		pcall(function() HitboxManager:Sync(false) end)
+	end
+
+	if moveConfig.walkEnabled then
+		applyWalkSpeedState()
+	end
+	pcall(updateMobileFlight, dt)
+	pcall(updateAimAssist, cam, dt)
+end)
+
+local minimapGui = Instance.new("ScreenGui")
+minimapGui.Name = "KNY_MinimapGui"
+minimapGui.ResetOnSpawn = false
+minimapGui.Enabled = false
+pcall(function() minimapGui.Parent = CoreGui end)
+if not minimapGui.Parent then
+	minimapGui.Parent = player:WaitForChild("PlayerGui")
+end
+
+local mapFrame = Instance.new("Frame")
+mapFrame.Name = "MinimapBox"
+mapFrame.Size = UDim2.fromOffset(204, 218)
+mapFrame.Position = UDim2.new(1, -218, 0.5, -109)
+mapFrame.BackgroundColor3 = Color3.fromRGB(9, 12, 18)
+mapFrame.BackgroundTransparency = 0.08
+mapFrame.BorderSizePixel = 0
+mapFrame.Active = true
+mapFrame.Draggable = true
+mapFrame.Parent = minimapGui
+Instance.new("UICorner", mapFrame).CornerRadius = UDim.new(0, 12)
+
+local mapStroke = Instance.new("UIStroke")
+mapStroke.Color = Color3.fromRGB(124, 58, 237)
+mapStroke.Thickness = 1.5
+mapStroke.Parent = mapFrame
+
+local mapTitle = Instance.new("TextLabel")
+mapTitle.Size = UDim2.new(1, -10, 0, 18)
+mapTitle.Position = UDim2.fromOffset(5, 3)
+mapTitle.BackgroundTransparency = 1
+mapTitle.Text = "MAPA • +60 STUDS • VEL 68"
+mapTitle.TextColor3 = Color3.fromRGB(235, 235, 250)
+mapTitle.Font = Enum.Font.GothamBold
+mapTitle.TextSize = 10
+mapTitle.Parent = mapFrame
+
+local mapCanvas = Instance.new("TextButton")
+mapCanvas.Name = "MapCanvas"
+mapCanvas.Size = UDim2.new(1, -14, 1, -44)
+mapCanvas.Position = UDim2.fromOffset(7, 22)
+mapCanvas.BackgroundColor3 = Color3.fromRGB(28, 56, 36)
+mapCanvas.BorderSizePixel = 0
+mapCanvas.Text = ""
+mapCanvas.AutoButtonColor = false
+mapCanvas.ClipsDescendants = true
+mapCanvas.Parent = mapFrame
+Instance.new("UICorner", mapCanvas).CornerRadius = UDim.new(0, 8)
+
+local legendBar = Instance.new("TextLabel")
+legendBar.Size = UDim2.new(1, -10, 0, 16)
+legendBar.Position = UDim2.new(0, 5, 1, -19)
+legendBar.BackgroundTransparency = 1
+legendBar.Text = "Mnt:Café/Gris  Edif:Ocre  Calles:Gris  Agua:Azul"
+legendBar.TextColor3 = Color3.fromRGB(190, 198, 218)
+legendBar.Font = Enum.Font.GothamMedium
+legendBar.TextSize = 8
+legendBar.Parent = mapFrame
+
+local terrainLayer = Instance.new("Frame")
+terrainLayer.Name = "TerrainLayer"
+terrainLayer.Size = UDim2.fromScale(1, 1)
+terrainLayer.BackgroundTransparency = 1
+terrainLayer.Parent = mapCanvas
+
+local playersLayer = Instance.new("Frame")
+playersLayer.Name = "PlayersLayer"
+playersLayer.Size = UDim2.fromScale(1, 1)
+playersLayer.BackgroundTransparency = 1
+playersLayer.ZIndex = 4
+playersLayer.Parent = mapCanvas
+
+local selfDot = Instance.new("Frame")
+selfDot.Size = UDim2.fromOffset(8, 8)
+selfDot.AnchorPoint = Vector2.new(0.5, 0.5)
+selfDot.Position = UDim2.fromScale(0.5, 0.5)
+selfDot.BackgroundColor3 = Color3.fromRGB(0, 255, 130)
+selfDot.BorderSizePixel = 0
+selfDot.ZIndex = 6
+selfDot.Parent = mapCanvas
+Instance.new("UICorner", selfDot).CornerRadius = UDim.new(1, 0)
+
+local targetMarker = Instance.new("Frame")
+targetMarker.Size = UDim2.fromOffset(10, 10)
+targetMarker.AnchorPoint = Vector2.new(0.5, 0.5)
+targetMarker.Position = UDim2.fromScale(0.5, 0.5)
+targetMarker.BackgroundColor3 = Color3.fromRGB(168, 85, 247)
+targetMarker.BorderSizePixel = 0
+targetMarker.ZIndex = 7
+targetMarker.Visible = false
+targetMarker.Parent = mapCanvas
+Instance.new("UICorner", targetMarker).CornerRadius = UDim.new(1, 0)
+
+local function classifyMapPart(part, originY)
+	local nameLower = string.lower(part.Name or "")
+	local parentName = part.Parent and string.lower(part.Parent.Name or "") or ""
+	local fullName = nameLower .. " " .. parentName
+	local mat = part.Material
+	local col = part.Color
+	local sx, sy, sz = part.Size.X, part.Size.Y, part.Size.Z
+	local relY = part.Position.Y - originY
+
+	if mat == Enum.Material.Water
+		or fullName:find("water")
+		or fullName:find("sea")
+		or fullName:find("river")
+		or fullName:find("lake")
+		or fullName:find("ocean")
+		or fullName:find("agua")
+		or (col.B > col.R + 0.18 and col.B > col.G + 0.08 and sy <= 8) then
+		return Color3.fromRGB(24, 118, 210), 0.18, 1
+	end
+
+	if mat == Enum.Material.Asphalt
+		or mat == Enum.Material.Cobblestone
+		or mat == Enum.Material.Pavement
+		or fullName:find("road")
+		or fullName:find("street")
+		or fullName:find("avenue")
+		or fullName:find("highway")
+		or fullName:find("path")
+		or fullName:find("sidewalk")
+		or fullName:find("calle")
+		or fullName:find("carretera")
+		or (sy <= 2.5 and (sx >= 24 or sz >= 24) and col.R < 0.32 and col.G < 0.32 and col.B < 0.35) then
+		return Color3.fromRGB(54, 58, 66), 0.15, 2
+	end
+
+	if mat == Enum.Material.Snow
+		or (relY >= 38 and (mat == Enum.Material.Rock or mat == Enum.Material.Slate or mat == Enum.Material.Sandstone or sy >= 14)) then
+		return Color3.fromRGB(218, 224, 234), 0.2, 3
+	end
+
+	if mat == Enum.Material.Rock
+		or mat == Enum.Material.Slate
+		or mat == Enum.Material.Sandstone
+		or mat == Enum.Material.CrackedLava
+		or fullName:find("mountain")
+		or fullName:find("hill")
+		or fullName:find("cliff")
+		or fullName:find("peak")
+		or fullName:find("montana")
+		or fullName:find("cerro")
+		or (relY >= 12 and sy >= 10 and (sx >= 14 or sz >= 14)) then
+		if relY >= 24 then
+			return Color3.fromRGB(118, 112, 106), 0.2, 3
+		end
+		return Color3.fromRGB(132, 96, 62), 0.22, 3
+	end
+
+	if sy >= 8
+		or mat == Enum.Material.Brick
+		or mat == Enum.Material.Concrete
+		or mat == Enum.Material.CorrugatedMetal
+		or mat == Enum.Material.WoodPlanks
+		or fullName:find("building")
+		or fullName:find("house")
+		or fullName:find("base")
+		or fullName:find("tower")
+		or fullName:find("wall")
+		or fullName:find("roof")
+		or fullName:find("shop")
+		or fullName:find("hq")
+		or fullName:find("edificio")
+		or fullName:find("casa") then
+		return Color3.fromRGB(186, 138, 86), 0.16, 4
+	end
+
+	if mat == Enum.Material.Grass
+		or mat == Enum.Material.LeafyGrass
+		or mat == Enum.Material.Ground
+		or mat == Enum.Material.Mud then
+		return Color3.fromRGB(48, 92, 56), 0.28, 1
+	end
+
+	if mat == Enum.Material.Sand then
+		return Color3.fromRGB(196, 174, 118), 0.25, 1
+	end
+
+	return Color3.fromRGB(78, 88, 104), 0.35, 2
+end
+
+local mapRefreshBusy = false
+
+local function refreshMinimapWorld(originPos, radius)
+	if mapRefreshBusy then return end
+	mapRefreshBusy = true
+
+	pcall(function()
+		for _, child in ipairs(terrainLayer:GetChildren()) do
+			if child:IsA("Frame") then
+				child:Destroy()
+			end
+		end
+
+		for _, child in ipairs(playersLayer:GetChildren()) do
+			if child:IsA("Frame") then
+				child:Destroy()
+			end
+		end
+
+		local added = 0
+		local scanned = 0
+		for _, obj in ipairs(Workspace:GetDescendants()) do
+			scanned += 1
+			if scanned % 180 == 0 then
+				task.wait()
+			end
+			if added >= 85 then break end
+
+			if obj:IsA("BasePart")
+				and not (player.Character and obj:IsDescendantOf(player.Character))
+				and obj ~= activePlatformPart
+				and (obj.Size.X >= 8 or obj.Size.Z >= 8)
+				and obj.Size.X <= 900 and obj.Size.Z <= 900 then
+
+				local dx = (obj.Position.X - originPos.X) / (radius * 2)
+				local dz = (obj.Position.Z - originPos.Z) / (radius * 2)
+				local sx = 0.5 + dx
+				local sy = 0.5 + dz
+
+				if sx >= -0.25 and sx <= 1.25 and sy >= -0.25 and sy <= 1.25 then
+					local color, transp, zIdx = classifyMapPart(obj, originPos.Y)
+					local pw = math.clamp(obj.Size.X / (radius * 2), 0.03, 0.85)
+					local ph = math.clamp(obj.Size.Z / (radius * 2), 0.03, 0.85)
+
+					local blip = Instance.new("Frame")
+					blip.AnchorPoint = Vector2.new(0.5, 0.5)
+					blip.Position = UDim2.fromScale(math.clamp(sx, 0, 1), math.clamp(sy, 0, 1))
+					blip.Size = UDim2.fromScale(pw, ph)
+					blip.BackgroundColor3 = color
+					blip.BackgroundTransparency = transp
+					blip.BorderSizePixel = 0
+					blip.ZIndex = zIdx
+					blip.Parent = terrainLayer
+					added += 1
+				end
+			end
+		end
+
+		for _, plr in ipairs(Players:GetPlayers()) do
+			if plr ~= player and plr.Character then
+				local pRoot = plr.Character:FindFirstChild("HumanoidRootPart") or plr.Character:FindFirstChild("Head")
+				if pRoot then
+					local dx = (pRoot.Position.X - originPos.X) / (radius * 2)
+					local dz = (pRoot.Position.Z - originPos.Z) / (radius * 2)
+					local sx = 0.5 + dx
+					local sy = 0.5 + dz
+					if sx >= 0.02 and sx <= 0.98 and sy >= 0.02 and sy <= 0.98 then
+						local pDot = Instance.new("Frame")
+						pDot.Size = UDim2.fromOffset(6, 6)
+						pDot.AnchorPoint = Vector2.new(0.5, 0.5)
+						pDot.Position = UDim2.fromScale(sx, sy)
+						pDot.BackgroundColor3 = isEnemyPlayer(plr, true) and Color3.fromRGB(248, 113, 113) or Color3.fromRGB(96, 165, 250)
+						pDot.BorderSizePixel = 0
+						pDot.Parent = playersLayer
+						Instance.new("UICorner", pDot).CornerRadius = UDim.new(1, 0)
+					end
+				end
+			end
+		end
+	end)
+
+	mapRefreshBusy = false
+end
+
+local function resolvePointAt60StudsAboveGround(absX, absY)
+	local root = getCharacterRootAndHum()
+	if not root then return nil end
+	local topLeft = mapCanvas.AbsolutePosition
+	local size = mapCanvas.AbsoluteSize
+	if size.X <= 10 or size.Y <= 10 then return nil end
+
+	local nx = math.clamp((absX - topLeft.X) / size.X, 0, 1)
+	local ny = math.clamp((absY - topLeft.Y) / size.Y, 0, 1)
+
+	local rx = (nx - 0.5) * 2
+	local rz = (ny - 0.5) * 2
+	local radius = tonumber(savedState.minimapRadius) or 300
+	local originPos = root.Position
+
+	local targetX = originPos.X + rx * radius
+	local targetZ = originPos.Z + rz * radius
+	local heightAboveGround = 60
+
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Exclude
+	params.FilterDescendantsInstances = { player.Character, activePlatformPart }
+
+	local rayStart = Vector3.new(targetX, originPos.Y + 250, targetZ)
+	local rayResult = Workspace:Raycast(rayStart, Vector3.new(0, -1000, 0), params)
+	local groundY = rayResult and rayResult.Position.Y or 0
+
+	return Vector3.new(targetX, groundY + heightAboveGround, targetZ), nx, ny
+end
+
+mapCanvas.MouseButton1Click:Connect(function()
+	local clickPos = UserInputService:GetMouseLocation()
+	local insetY = 0
+	pcall(function()
+		local tl = GuiService:GetGuiInset()
+		if typeof(tl) == "Vector2" then insetY = tl.Y end
+	end)
+	local worldPt, nx, ny = resolvePointAt60StudsAboveGround(clickPos.X, clickPos.Y - insetY)
+	if worldPt then
+		targetMarker.Position = UDim2.fromScale(nx, ny)
+		targetMarker.Visible = true
+		task.spawn(function()
+			rideWhitePlatformToWorldPos(worldPt)
+		end)
+	end
+end)
+
+task.spawn(function()
+	while task.wait(0.85) do
+		if minimapGui.Enabled then
+			local root = getCharacterRootAndHum()
+			if root then
+				selfDot.Position = UDim2.fromScale(0.5, 0.5)
+				task.spawn(refreshMinimapWorld, root.Position, tonumber(savedState.minimapRadius) or 300)
+			end
+		end
+	end
+end)
+
+local TabInicio = Window:Tab({ Title = "Inicio", Icon = "home" })
+local TabMove = Window:Tab({ Title = "Movimiento", Icon = "zap" })
+local TabTeleport = Window:Tab({ Title = "Teleport", Icon = "navigation" })
+local TabESP = Window:Tab({ Title = "ESP", Icon = "eye" })
+local TabCombat = Window:Tab({ Title = "COMBAT", Icon = "swords" })
+local TabApariencia = Window:Tab({ Title = "Apariencia", Icon = "palette" })
+
+local SecCard = TabInicio:Section({ Title = "PlayerCard" })
+local teamName = (player.Team and player.Team.Name) or "Sin equipo"
+SecCard:Paragraph({
+	Title = player.DisplayName .. " (@" .. player.Name .. ")",
+	Desc = "ID: " .. tostring(player.UserId) .. " | Equipo: " .. teamName
+})
+
+local SecServer = TabInicio:Section({ Title = "Servidor y Rendimiento" })
+SecServer:Button({
+	Title = "Rejoin Server",
+	Desc = "Vuelve a entrar al servidor actual",
+	Callback = function()
+		rejoinCurrentServer()
+	end
+})
+SecServer:Toggle({
+	Title = "Anti-Lag Potente",
+	Desc = "Recomendado en móviles o bajada de FPS; restaura al desactivar",
+	Value = savedState.antiLagEnabled == true,
+	Callback = function(v)
+		savedState.antiLagEnabled = v
+		saveConfigNow()
+		task.spawn(function()
+			setAntiLagState(v)
+		end)
+	end
+})
+
+local SecBypass = TabInicio:Section({ Title = "Bypass Cliente [Recomendado]" })
+SecBypass:Toggle({
+	Title = "Bypass Anti-Kick y Conexiones [Recomendado]",
+	Desc = "Recomendado: bloquea kicks locales y desactiva conexiones de inactividad",
+	Value = BypassConfig.enabled,
+	Callback = function(v)
+		BypassConfig.enabled = v
+		BypassConfig.blockLocalKick = v
+		savedState.bypassEnabled = v
+		saveConfigNow()
+	end
+})
+
+TabInicio:Section({ Title = "Pie de Página" }):Paragraph({ Title = "KNY_HUB • v6.4", Desc = "By Kenny" })
+
+local SecFly = TabMove:Section({ Title = "Vuelo Móvil [Recomendado: Vel 35-55]" })
+SecFly:Toggle({
+	Title = "Vuelo Móvil [Recomendado]",
+	Desc = "Recomendado: simula caminar con velocidad real sin quedar en caída libre",
+	Value = moveConfig.flyEnabled,
+	Callback = function(v)
+		moveConfig.flyEnabled = v
+		hoverAnchorY = nil
+		if not v then stopFlyWalkAnim() end
+		savedState.flyEnabled = v
+		saveConfigNow()
+	end
+})
+SecFly:Slider({
+	Title = "Velocidad Vuelo (Rec: 48)",
+	Step = 5,
+	Value = { Min = 15, Max = 140, Default = moveConfig.flySpeed },
+	Callback = function(n)
+		moveConfig.flySpeed = tonumber(n) or 48
+		savedState.flySpeed = moveConfig.flySpeed
+		saveConfigNow()
+	end
+})
+SecFly:Slider({
+	Title = "Velocidad Giro (Rec: 2.0-3.5)",
+	Step = 0.2,
+	Value = { Min = 0.8, Max = 10, Default = moveConfig.flySpinSpeed },
+	Callback = function(n)
+		moveConfig.flySpinSpeed = tonumber(n) or 3.2
+		savedState.flySpinSpeed = moveConfig.flySpinSpeed
+		saveConfigNow()
+	end
+})
+
+local SecWalk = TabMove:Section({ Title = "Velocidad [Recomendado: 24-36]" })
+SecWalk:Toggle({
+	Title = "Activar WalkSpeed [Recomendado]",
+	Desc = "Recomendado: usa valores moderados (24-36) para evitar picos bruscos",
+	Value = moveConfig.walkEnabled,
+	Callback = function(v)
+		moveConfig.walkEnabled = v
+		savedState.walkSpeedEnabled = v
+		saveConfigNow()
+		applyWalkSpeedState()
+	end
+})
+SecWalk:Slider({
+	Title = "WalkSpeed (Rec: 28 | Máx: 123)",
+	Step = 1,
+	Value = { Min = 16, Max = 123, Default = moveConfig.walkSpeed },
+	Callback = function(n)
+		moveConfig.walkSpeed = math.clamp(tonumber(n) or 28, 16, 123)
+		savedState.walkSpeedValue = moveConfig.walkSpeed
+		saveConfigNow()
+		if moveConfig.walkEnabled then
+			applyWalkSpeedState()
+		end
+	end
+})
+
+local SecZoom = TabMove:Section({ Title = "Cámara y Zoom [Recomendado: 50-80]" })
+SecZoom:Toggle({
+	Title = "Activar Zoom Cámara [Recomendado]",
+	Desc = "Recomendado: distancia 50-80 para ver mejor sin perder referencia",
+	Value = moveConfig.zoomEnabled,
+	Callback = function(v)
+		moveConfig.zoomEnabled = v
+		savedState.cameraZoomEnabled = v
+		saveConfigNow()
+		applyCameraZoomState()
+	end
+})
+SecZoom:Slider({
+	Title = "Distancia Zoom (Rec: 60 | Máx: 120)",
+	Step = 5,
+	Value = { Min = 5, Max = 120, Default = moveConfig.zoomDistance },
+	Callback = function(n)
+		moveConfig.zoomDistance = math.clamp(tonumber(n) or 60, 5, 120)
+		savedState.cameraZoomDistance = moveConfig.zoomDistance
+		saveConfigNow()
+		if moveConfig.zoomEnabled then
+			applyCameraZoomState()
+		end
+	end
+})
+TabMove:Section({ Title = "Pie de Página" }):Paragraph({ Title = "KNY_HUB • Movimiento", Desc = "By Kenny" })
+
+local SecMinimap = TabTeleport:Section({ Title = "Mini-Mapa • Plataforma [Recomendado]" })
+SecMinimap:Toggle({
+	Title = "Mostrar Mini-Mapa [Recomendado]",
+	Desc = "Recomendado: viajar en plataforma blanca a +60 studs (vel 68) es más suave que TP directo",
+	Value = minimapGui.Enabled,
+	Callback = function(v)
+		minimapGui.Enabled = v
+		if v then
+			local root = getCharacterRootAndHum()
+			if root then
+				task.spawn(refreshMinimapWorld, root.Position, tonumber(savedState.minimapRadius) or 300)
+			end
+		end
+	end
+})
+SecMinimap:Slider({
+	Title = "Radio del Mini-Mapa (Rec: 300)",
+	Step = 20,
+	Value = { Min = 100, Max = 800, Default = tonumber(savedState.minimapRadius) or 300 },
+	Callback = function(n)
+		savedState.minimapRadius = tonumber(n) or 300
+		saveConfigNow()
+	end
+})
+SecMinimap:Button({
+	Title = "Quitar Plataforma Blanca",
+	Desc = "Cancela el viaje actual y borra la plataforma",
+	Callback = function()
+		cancelRidePlatform()
+	end
+})
+
+local SecTeleport = TabTeleport:Section({ Title = "Teleport a Jugadores" })
+local playerDropdown
+
+refreshTeleportList = function()
+	isRefreshingPlayerList = true
+	local opts = getPlayerListOptions()
+	selectedTeleportPlayer = opts[1]
+	pcall(function()
+		if playerDropdown and type(playerDropdown.Refresh) == "function" then
+			playerDropdown:Refresh(opts, true)
+		end
+	end)
+	task.defer(function()
+		isRefreshingPlayerList = false
+	end)
+end
+
+playerDropdown = SecTeleport:Dropdown({
+	Title = "Seleccionar Jugador",
+	Desc = "Elige el jugador y luego pulsa Hacer TP",
+	Values = getPlayerListOptions(),
+	Value = getPlayerListOptions()[1],
+	Callback = function(chosen)
+		if isRefreshingPlayerList then return end
+		selectedTeleportPlayer = chosen
+	end
+})
+
+SecTeleport:Button({
+	Title = "Hacer TP (Riesgo en anti-cheat)",
+	Desc = "En juegos con anti-cheat se recomienda usar el Mini-Mapa con plataforma",
+	Callback = function()
+		if selectedTeleportPlayer and selectedTeleportPlayer ~= "Sin otros jugadores" then
+			teleportToPlayerName(selectedTeleportPlayer)
+		end
+	end
+})
+
+SecTeleport:Button({
+	Title = "Actualizar Lista",
+	Desc = "Refresca la lista de jugadores",
+	Callback = function()
+		refreshTeleportList()
+	end
+})
+TabTeleport:Section({ Title = "Pie de Página" }):Paragraph({ Title = "KNY_HUB • Teleport", Desc = "By Kenny" })
+
+if moveConfig.zoomEnabled then
+	applyCameraZoomState()
+end
+
+local SecESP = TabESP:Section({ Title = "ESP Cuerpo [Recomendado: Ignorar Equipo]" })
+SecESP:Toggle({ Title = "Activar ESP [Recomendado]", Value = false, Callback = function(v) espConfig.enabled = v if not v then hideAllESP() end end })
+SecESP:Toggle({ Title = "Cuerpo [Recomendado]", Value = espConfig.bodyHighlight, Callback = function(v) espConfig.bodyHighlight = v savedState.bodyHighlight = v saveConfigNow() end })
+SecESP:Toggle({ Title = "Ignorar Equipo [Recomendado]", Value = espConfig.ignoreTeam, Callback = function(v) espConfig.ignoreTeam = v AimAssistConfig.IgnoreTeam = v HitboxConfig.IgnoreTeam = v savedState.ignoreTeam = v saveConfigNow() HitboxManager:Sync(true) end })
+SecESP:Slider({
+	Title = "Distancia Máxima (Rec: 1500-2000)",
+	Step = 50,
+	Value = { Min = 100, Max = 5000, Default = espConfig.maxDistance },
+	Callback = function(n) espConfig.maxDistance = n savedState.espDistance = n saveConfigNow() end
+})
+SecESP:Colorpicker({
+	Title = "Color ESP",
+	Default = espConfig.color,
+	Callback = function(c)
+		local col = parseColorInput(c, espConfig.color)
+		espConfig.color = col
+		savedState.espColor = colorToRgbTable(col)
+		saveConfigNow()
+	end
+})
+TabESP:Section({ Title = "Pie de Página" }):Paragraph({ Title = "KNY_HUB • ESP", Desc = "By Kenny" })
+
+local SecAim = TabCombat:Section({ Title = "Aim Assist • FOV + Raycast + Lerp" })
+SecAim:Toggle({
+	Title = "Activar Aim Assist",
+	Value = AimAssistConfig.Enabled,
+	Callback = function(v) AimAssistConfig.Enabled = v end
+})
+SecAim:Toggle({
+	Title = "Predicción de Movimiento",
+	Value = AimAssistConfig.Prediction,
+	Callback = function(v) AimAssistConfig.Prediction = v savedState.aimPrediction = v saveConfigNow() end
+})
+SecAim:Slider({
+	Title = "Fuerza Predicción (0.5 - 2.0)",
+	Step = 0.1,
+	Value = { Min = 0.5, Max = 2.0, Default = AimAssistConfig.PredictionScale },
+	Callback = function(n) AimAssistConfig.PredictionScale = tonumber(n) or 1.0 savedState.predictionScale = AimAssistConfig.PredictionScale saveConfigNow() end
+})
+SecAim:Toggle({
+	Title = "Solo al Apuntar / Tocar",
+	Value = AimAssistConfig.OnlyWhileHolding,
+	Callback = function(v) AimAssistConfig.OnlyWhileHolding = v savedState.onlyWhileAiming = v saveConfigNow() end
+})
+SecAim:Toggle({
+	Title = "Mostrar FOV",
+	Value = AimAssistConfig.ShowFOV,
+	Callback = function(v) AimAssistConfig.ShowFOV = v savedState.showFOV = v saveConfigNow() end
+})
+SecAim:Slider({
+	Title = "Tamaño FOV",
+	Step = 5,
+	Value = { Min = 40, Max = 350, Default = AimAssistConfig.FOVRadius },
+	Callback = function(n) AimAssistConfig.FOVRadius = n savedState.fovRadius = n saveConfigNow() end
+})
+SecAim:Slider({
+	Title = "Suavizado / Agresividad",
+	Step = 5,
+	Value = { Min = 10, Max = 100, Default = math.floor(AimAssistConfig.Smoothness * 100 + 0.5) },
+	Callback = function(n) AimAssistConfig.Smoothness = math.clamp((tonumber(n) or 92) / 100, 0.05, 1) savedState.smoothness = n saveConfigNow() end
+})
+SecAim:Slider({
+	Title = "Distancia Máxima Aim Assist",
+	Step = 10,
+	Value = { Min = 30, Max = 1000, Default = AimAssistConfig.MaxDistance },
+	Callback = function(n) AimAssistConfig.MaxDistance = n savedState.aimDistance = n saveConfigNow() end
+})
+SecAim:Dropdown({
+	Title = "Parte Objetivo Aim Assist",
+	Values = { "Torso", "Head" },
+	Value = AimAssistConfig.TargetPart,
+	Callback = function(o) AimAssistConfig.TargetPart = o savedState.aimPart = o saveConfigNow() end
+})
+SecAim:Toggle({
+	Title = "Ignorar Equipo",
+	Value = AimAssistConfig.IgnoreTeam,
+	Callback = function(v) AimAssistConfig.IgnoreTeam = v HitboxConfig.IgnoreTeam = v savedState.ignoreTeam = v saveConfigNow() HitboxManager:Sync(true) end
+})
+SecAim:Toggle({
+	Title = "Solo Visibles (Raycast)",
+	Value = AimAssistConfig.WallCheck,
+	Callback = function(v) AimAssistConfig.WallCheck = v savedState.visibleOnly = v saveConfigNow() end
+})
+
+local SecHitbox = TabCombat:Section({ Title = "Hitbox Expander • Enemigos (Máx Size 20)" })
+SecHitbox:Toggle({
+	Title = "Activar Hitbox Enemigos",
+	Desc = "Detectable para disparos/raycast sin colisión física ni bug en el piso",
+	Value = HitboxConfig.Enabled,
+	Callback = function(v)
+		HitboxConfig.Enabled = v
+		savedState.hitboxEnabled = v
+		saveConfigNow()
+		if not v then
+			HitboxManager:ClearAll()
+		else
+			HitboxManager:Sync(true)
+		end
+	end
+})
+SecHitbox:Slider({
+	Title = "Tamaño Hitbox (Máx: 20)",
+	Step = 1,
+	Value = { Min = 2, Max = 20, Default = HitboxConfig.Size },
+	Callback = function(n)
+		HitboxConfig.Size = math.clamp(tonumber(n) or 14, 2, 20)
+		savedState.hitboxSize = HitboxConfig.Size
+		saveConfigNow()
+		if HitboxConfig.Enabled then
+			HitboxManager:Sync(true)
+		end
+	end
+})
+SecHitbox:Slider({
+	Title = "Transparencia Hitbox (0.0 - 0.9)",
+	Step = 0.05,
+	Value = { Min = 0, Max = 0.9, Default = HitboxConfig.Transparency },
+	Callback = function(n)
+		HitboxConfig.Transparency = math.clamp(tonumber(n) or 0.55, 0, 0.9)
+		savedState.hitboxTransparency = HitboxConfig.Transparency
+		saveConfigNow()
+		if HitboxConfig.Enabled then
+			HitboxManager:Sync(true)
+		end
+	end
+})
+SecHitbox:Toggle({
+	Title = "Mostrar Contorno / Caja",
+	Value = HitboxConfig.ShowOutline,
+	Callback = function(v)
+		HitboxConfig.ShowOutline = v
+		savedState.hitboxShowOutline = v
+		saveConfigNow()
+		if HitboxConfig.Enabled then
+			HitboxManager:Sync(true)
+		end
+	end
+})
+SecHitbox:Colorpicker({
+	Title = "Color de la Hitbox",
+	Default = HitboxConfig.Color,
+	Callback = function(c)
+		local col = parseColorInput(c, HitboxConfig.Color)
+		HitboxConfig.Color = col
+		savedState.hitboxColor = colorToRgbTable(col)
+		saveConfigNow()
+		if HitboxConfig.Enabled then
+			HitboxManager:Sync(true)
+		end
+	end
+})
+
+TabCombat:Section({ Title = "Pie de Página" }):Paragraph({ Title = "KNY_HUB • COMBAT", Desc = "By Kenny" })
+
+local SecVisual = TabApariencia:Section({ Title = "Fondos por Defecto [Recomendado: Auto-Guardado]" })
+
+SecVisual:Dropdown({
+	Title = "Fondos por Defecto",
+	Desc = "1: Default Void | 2: Pure White | 3: Night Shadow",
+	Values = {
+		"Default Void (113997569040171)",
+		"Pure White (111846558754599)",
+		"Night Shadow (138685792879446)"
+	},
+	Value = savedState.bgPreset and tostring(savedState.bgPreset) or "Default Void (113997569040171)",
+	Callback = function(opcion)
+		local idSeleccionado = extractDigits(opcion)
+		if not KNOWN_BG_IDS[idSeleccionado] then return end
+		savedState.bgId = idSeleccionado
+		savedState.bgPreset = opcion
+		applyBackgroundAsset(idSeleccionado)
+		saveConfigNow()
+	end
+})
+
+SecVisual:Slider({
+	Title = "Transparencia Fondo (Rec: 55-75)",
+	Step = 5,
+	Value = { Min = 0, Max = 100, Default = tonumber(savedState.bgTransparency) or 65 },
+	Callback = function(n)
+		savedState.bgTransparency = n
+		applyBackgroundAlpha(n / 100)
+		saveConfigNow()
+	end
+})
+
+SecVisual:Colorpicker({
+	Title = "Color Tema y FOV",
+	Default = AimAssistConfig.FOVColor,
+	Callback = function(c)
+		local col = parseColorInput(c, Color3.fromRGB(124, 58, 237))
+		AimAssistConfig.FOVColor = col
+		if fovCircle then
+			pcall(function() fovCircle.Color = col end)
+		end
+		savedState.fovColor = colorToRgbTable(col)
+		applyMenuAccentColor(col)
+		saveConfigNow()
+	end
+})
+
+SecVisual:Toggle({
+	Title = "Auto-Guardado [Recomendado]",
+	Desc = "Recomendado: guarda automáticamente fondo, transparencia, colores y ajustes",
+	Value = autoSaveEnabled,
+	Callback = function(v)
+		autoSaveEnabled = v
+		if v then saveConfigNow() end
+	end
+})
+
+SecVisual:Button({
+	Title = "Restaurar Ajustes por Defecto",
+	Desc = "Vuelve a los valores base y guarda la configuración",
+	Callback = function()
+		local defaults = getDefaultSavedState()
+		for k, v in pairs(defaults) do
+			savedState[k] = v
+		end
+		HitboxConfig.Enabled = false
+		HitboxConfig.Size = defaults.hitboxSize
+		HitboxConfig.Transparency = defaults.hitboxTransparency
+		HitboxConfig.ShowOutline = defaults.hitboxShowOutline
+		HitboxConfig.Color = rgbFromTable(defaults.hitboxColor, Color3.fromRGB(168, 85, 247))
+		HitboxManager:ClearAll()
+
+		local defaultCol = rgbFromTable(defaults.fovColor, Color3.fromRGB(124, 58, 237))
+		AimAssistConfig.FOVColor = defaultCol
+		AimAssistConfig.FOVRadius = defaults.fovRadius
+		AimAssistConfig.MaxDistance = defaults.aimDistance
+		applyMenuAccentColor(defaultCol)
+		applyBackgroundAsset(defaults.bgId)
+		applyBackgroundAlpha(defaults.bgTransparency / 100)
+		saveConfigNow()
+	end
+})
+
+TabApariencia:Section({ Title = "Pie de Página" }):Paragraph({ Title = "KNY_HUB • Apariencia", Desc = "By Kenny" })
